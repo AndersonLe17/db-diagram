@@ -1,13 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
   Database,
+  GripVertical,
   KeyRound,
   Link2,
+  Palette,
   Plus,
   Table2,
   Trash2,
@@ -27,13 +29,11 @@ import {
 import {
   Cardinality,
   COMMON_COLUMN_TYPES,
+  PRESET_TABLE_COLORS,
   ReferentialAction,
-  TABLE_COLOR_MAP,
-  TableColor,
+  resolveTableColor,
 } from "@/types/schema";
 import { useSchemaStore } from "@/store/use-schema-store";
-
-const TABLE_COLORS = Object.keys(TABLE_COLOR_MAP) as TableColor[];
 
 export function InspectorPanel() {
   const tables = useSchemaStore((s) => s.tables);
@@ -46,10 +46,13 @@ export function InspectorPanel() {
   const selectRelation = useSchemaStore((s) => s.selectRelation);
   const addTable = useSchemaStore((s) => s.addTable);
   const updateTable = useSchemaStore((s) => s.updateTable);
+  const previewTableColor = useSchemaStore((s) => s.previewTableColor);
+  const commitTableColor = useSchemaStore((s) => s.commitTableColor);
   const deleteTable = useSchemaStore((s) => s.deleteTable);
   const addColumn = useSchemaStore((s) => s.addColumn);
   const updateColumn = useSchemaStore((s) => s.updateColumn);
   const moveColumn = useSchemaStore((s) => s.moveColumn);
+  const reorderColumn = useSchemaStore((s) => s.reorderColumn);
   const deleteColumn = useSchemaStore((s) => s.deleteColumn);
   const addRelation = useSchemaStore((s) => s.addRelation);
   const updateRelation = useSchemaStore((s) => s.updateRelation);
@@ -60,19 +63,47 @@ export function InspectorPanel() {
   const [fkParentTableId, setFkParentTableId] = useState<string>("");
   const [fkParentColId, setFkParentColId] = useState<string>("");
 
+  // Drag & Drop state for columns
+  const [armedColId, setArmedColId] = useState<string | null>(null);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [overIndex, setOverIndex] = useState<number | null>(null);
+
+  // Uncontrolled + throttled custom color picker refs (avoids React controlled <input type="color"> feedback loop)
+  const colorInputRef = useRef<HTMLInputElement | null>(null);
+  const colorThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const colorCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestHexRef = useRef<string | null>(null);
+  const initialDragColorRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (colorThrottleTimerRef.current) {
+        clearTimeout(colorThrottleTimerRef.current);
+      }
+      if (colorCommitTimerRef.current) {
+        clearTimeout(colorCommitTimerRef.current);
+      }
+    };
+  }, []);
+
   const selectedTable = tables.find((t) => t.id === selectedTableId) ?? null;
   const selectedRelation =
     relations.find((r) => r.id === selectedRelationId) ?? null;
 
-  const suggestedTypes = COMMON_COLUMN_TYPES[dialect] ?? COMMON_COLUMN_TYPES.postgresql;
+  const suggestedTypes =
+    COMMON_COLUMN_TYPES[dialect] ?? COMMON_COLUMN_TYPES.postgresql;
 
   // 1. Relation Inspector Mode
   if (selectedRelation) {
-    const parentTable = tables.find((t) => t.id === selectedRelation.sourceTableId);
+    const parentTable = tables.find(
+      (t) => t.id === selectedRelation.sourceTableId
+    );
     const parentCol = parentTable?.columns.find(
       (c) => c.id === selectedRelation.sourceColumnId
     );
-    const childTable = tables.find((t) => t.id === selectedRelation.targetTableId);
+    const childTable = tables.find(
+      (t) => t.id === selectedRelation.targetTableId
+    );
     const childCol = childTable?.columns.find(
       (c) => c.id === selectedRelation.targetColumnId
     );
@@ -105,8 +136,13 @@ export function InspectorPanel() {
             </span>
           </div>
           <p className="text-[11px] text-muted-foreground">
-            <strong>{childTable?.name}.{childCol?.name}</strong> referencia a{" "}
-            <strong>{parentTable?.name}.{parentCol?.name}</strong>
+            <strong>
+              {childTable?.name}.{childCol?.name}
+            </strong>{" "}
+            referencia a{" "}
+            <strong>
+              {parentTable?.name}.{parentCol?.name}
+            </strong>
           </p>
         </div>
 
@@ -220,6 +256,7 @@ export function InspectorPanel() {
         r.sourceTableId === selectedTable.id ||
         r.targetTableId === selectedTable.id
     );
+    const resolvedColor = resolveTableColor(selectedTable.color);
 
     return (
       <div className="flex h-full flex-col overflow-y-auto p-4 space-y-4">
@@ -228,9 +265,7 @@ export function InspectorPanel() {
           <div className="flex items-center gap-2 min-w-0">
             <span
               className="size-3 rounded-full shrink-0"
-              style={{
-                backgroundColor: TABLE_COLOR_MAP[selectedTable.color].dot,
-              }}
+              style={{ backgroundColor: resolvedColor.hex }}
             />
             <h3 className="truncate text-sm font-semibold">
               Tabla: {selectedTable.name}
@@ -270,40 +305,121 @@ export function InspectorPanel() {
             />
           </div>
 
-          <div className="space-y-1.5">
-            <Label className="text-xs">Color identificador</Label>
+          {/* Expanded Color Palette + Custom Color Picker */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label className="text-xs">Color identificador</Label>
+              <span className="text-[10px] text-muted-foreground font-mono">
+                {resolvedColor.label}
+              </span>
+            </div>
+
             <div className="flex flex-wrap items-center gap-1.5">
-              {TABLE_COLORS.map((colorKey) => {
-                const active = selectedTable.color === colorKey;
+              {PRESET_TABLE_COLORS.map((preset) => {
+                const active =
+                  selectedTable.color === preset.key ||
+                  selectedTable.color.toLowerCase() ===
+                    preset.hex.toLowerCase();
                 return (
                   <button
-                    key={colorKey}
+                    key={preset.key}
                     type="button"
-                    title={TABLE_COLOR_MAP[colorKey].label}
-                    onClick={() =>
-                      updateTable(selectedTable.id, { color: colorKey })
-                    }
-                    style={{ backgroundColor: TABLE_COLOR_MAP[colorKey].dot }}
-                    className={`size-5 rounded-full transition-transform ${
+                    title={preset.label}
+                    onClick={() => {
+                      if (colorInputRef.current) {
+                        colorInputRef.current.value = preset.hex;
+                      }
+                      updateTable(selectedTable.id, { color: preset.key });
+                    }}
+                    style={{ backgroundColor: preset.hex }}
+                    className={`size-5 rounded-full transition-transform cursor-pointer ${
                       active
-                        ? "ring-2 ring-offset-2 ring-foreground scale-110"
-                        : "opacity-75 hover:opacity-100"
+                        ? "ring-2 ring-offset-2 ring-offset-background ring-foreground scale-110"
+                        : "opacity-80 hover:opacity-100 hover:scale-105"
                     }`}
                   />
                 );
               })}
+
+              {/* Custom Hex Color Picker */}
+              <label
+                title="Elegir color personalizado"
+                className={`relative flex size-5 cursor-pointer items-center justify-center rounded-full border border-dashed transition-transform ${
+                  resolvedColor.isCustom
+                    ? "ring-2 ring-offset-2 ring-offset-background ring-foreground scale-110 border-solid"
+                    : "border-muted-foreground/60 hover:border-foreground hover:scale-105"
+                }`}
+                style={
+                  resolvedColor.isCustom
+                    ? { backgroundColor: resolvedColor.hex }
+                    : undefined
+                }
+              >
+                {!resolvedColor.isCustom && (
+                  <Palette className="size-3 text-muted-foreground" />
+                )}
+                <input
+                  ref={colorInputRef}
+                  key={selectedTable.id}
+                  type="color"
+                  defaultValue={resolvedColor.hex}
+                  onInput={(e) => {
+                    const nextHex = (e.target as HTMLInputElement).value;
+                    if (latestHexRef.current === nextHex) return;
+                    latestHexRef.current = nextHex;
+
+                    const tableId = selectedTable.id;
+                    if (initialDragColorRef.current === null) {
+                      initialDragColorRef.current = selectedTable.color;
+                    }
+
+                    // Throttle store preview updates to ~80ms (max 12/sec)
+                    if (!colorThrottleTimerRef.current) {
+                      previewTableColor(tableId, nextHex);
+                      colorThrottleTimerRef.current = setTimeout(() => {
+                        colorThrottleTimerRef.current = null;
+                        if (latestHexRef.current) {
+                          previewTableColor(tableId, latestHexRef.current);
+                        }
+                      }, 80);
+                    }
+
+                    // Commit single Undo snapshot once dragging pauses
+                    if (colorCommitTimerRef.current) {
+                      clearTimeout(colorCommitTimerRef.current);
+                    }
+                    colorCommitTimerRef.current = setTimeout(() => {
+                      const finalHex = latestHexRef.current ?? nextHex;
+                      commitTableColor(
+                        tableId,
+                        finalHex,
+                        initialDragColorRef.current ?? undefined
+                      );
+                      initialDragColorRef.current = null;
+                      latestHexRef.current = null;
+                      colorCommitTimerRef.current = null;
+                    }, 260);
+                  }}
+                  className="sr-only"
+                />
+              </label>
             </div>
           </div>
         </div>
 
         <Separator />
 
-        {/* Columns Editor */}
+        {/* Columns Editor with Drag & Drop + Up/Down buttons */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <Label className="text-xs font-semibold">
-              Columnas ({selectedTable.columns.length})
-            </Label>
+            <div className="flex items-center gap-1.5">
+              <Label className="text-xs font-semibold">
+                Columnas ({selectedTable.columns.length})
+              </Label>
+              <span className="text-[10px] text-muted-foreground">
+                · arrastra ⠿ para mover
+              </span>
+            </div>
             <Button
               size="sm"
               variant="secondary"
@@ -323,138 +439,195 @@ export function InspectorPanel() {
           </datalist>
 
           <div className="space-y-2">
-            {selectedTable.columns.map((col, idx) => (
-              <div
-                key={col.id}
-                className="rounded-xl border bg-muted/25 p-2.5 space-y-2"
-              >
-                <div className="grid grid-cols-12 gap-1.5 items-center">
-                  <Input
-                    value={col.name}
-                    placeholder="nombre"
-                    onChange={(e) =>
-                      updateColumn(selectedTable.id, col.id, {
-                        name: e.target.value,
-                      })
+            {selectedTable.columns.map((col, idx) => {
+              const isDragging = dragIndex === idx;
+              const isOver = overIndex === idx && dragIndex !== null && dragIndex !== idx;
+              const dropAbove = isOver && dragIndex !== null && dragIndex > idx;
+              const dropBelow = isOver && dragIndex !== null && dragIndex < idx;
+
+              return (
+                <div
+                  key={col.id}
+                  draggable={armedColId === col.id}
+                  onDragStart={(e) => {
+                    setDragIndex(idx);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", String(idx));
+                  }}
+                  onDragOver={(e) => {
+                    if (dragIndex === null) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (overIndex !== idx) setOverIndex(idx);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragIndex !== null && dragIndex !== idx) {
+                      reorderColumn(selectedTable.id, dragIndex, idx);
                     }
-                    className="col-span-6 h-7 font-mono text-xs px-2"
-                  />
-                  <Input
-                    list="sql-column-types"
-                    value={col.type}
-                    placeholder="tipo"
-                    onChange={(e) =>
-                      updateColumn(selectedTable.id, col.id, {
-                        type: e.target.value,
-                      })
-                    }
-                    className="col-span-6 h-7 font-mono text-xs px-2"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-1">
-                  {/* Attribute pills */}
-                  <div className="flex items-center gap-1">
+                    setDragIndex(null);
+                    setOverIndex(null);
+                    setArmedColId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragIndex(null);
+                    setOverIndex(null);
+                    setArmedColId(null);
+                  }}
+                  className={[
+                    "rounded-xl border bg-muted/25 p-2.5 space-y-2 transition-all",
+                    isDragging ? "opacity-45 scale-[0.99] border-dashed" : "",
+                    dropAbove ? "border-t-2 border-t-primary" : "",
+                    dropBelow ? "border-b-2 border-b-primary" : "",
+                  ].join(" ")}
+                >
+                  <div className="flex items-center gap-1.5">
+                    {/* Drag Handle */}
                     <button
                       type="button"
-                      title="Primary Key"
-                      onClick={() =>
-                        updateColumn(selectedTable.id, col.id, {
-                          isPrimaryKey: !col.isPrimaryKey,
-                        })
-                      }
-                      className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold border transition-colors ${
-                        col.isPrimaryKey
-                          ? "border-amber-500 bg-amber-500/20 text-amber-700 dark:text-amber-300"
-                          : "border-border text-muted-foreground hover:text-foreground"
-                      }`}
+                      title="Mantén presionado y arrastra para reordenar esta columna"
+                      onMouseDown={() => setArmedColId(col.id)}
+                      onMouseUp={() => setArmedColId(null)}
+                      onTouchStart={() => setArmedColId(col.id)}
+                      onTouchEnd={() => setArmedColId(null)}
+                      className="cursor-grab active:cursor-grabbing rounded p-0.5 text-muted-foreground/70 hover:bg-muted hover:text-foreground shrink-0"
                     >
-                      <KeyRound className="size-2.5" />
-                      PK
+                      <GripVertical className="size-3.5" />
                     </button>
 
-                    <button
-                      type="button"
-                      title="NOT NULL (Obligatorio)"
-                      disabled={col.isPrimaryKey}
-                      onClick={() =>
-                        updateColumn(selectedTable.id, col.id, {
-                          isNullable: !col.isNullable,
-                        })
-                      }
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold border transition-colors ${
-                        !col.isNullable
-                          ? "border-blue-500 bg-blue-500/15 text-blue-700 dark:text-blue-300"
-                          : "border-border text-muted-foreground hover:text-foreground"
-                      } disabled:opacity-50`}
-                    >
-                      NN
-                    </button>
-
-                    <button
-                      type="button"
-                      title="UNIQUE (Valor único)"
-                      onClick={() =>
-                        updateColumn(selectedTable.id, col.id, {
-                          isUnique: !col.isUnique,
-                        })
-                      }
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold border transition-colors ${
-                        col.isUnique
-                          ? "border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-300"
-                          : "border-border text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      UQ
-                    </button>
+                    <div className="grid flex-1 grid-cols-12 gap-1.5 items-center">
+                      <Input
+                        value={col.name}
+                        placeholder="nombre"
+                        onChange={(e) =>
+                          updateColumn(selectedTable.id, col.id, {
+                            name: e.target.value,
+                          })
+                        }
+                        className="col-span-6 h-7 font-mono text-xs px-2"
+                      />
+                      <Input
+                        list="sql-column-types"
+                        value={col.type}
+                        placeholder="tipo"
+                        onChange={(e) =>
+                          updateColumn(selectedTable.id, col.id, {
+                            type: e.target.value,
+                          })
+                        }
+                        className="col-span-6 h-7 font-mono text-xs px-2"
+                      />
+                    </div>
                   </div>
 
-                  {/* Reorder & Delete */}
-                  <div className="flex items-center gap-0.5">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      title="Subir"
-                      onClick={() => moveColumn(selectedTable.id, col.id, "up")}
-                      className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
-                    >
-                      <ArrowUp className="size-3" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === selectedTable.columns.length - 1}
-                      title="Bajar"
-                      onClick={() =>
-                        moveColumn(selectedTable.id, col.id, "down")
+                  <div className="flex items-center justify-between gap-1 pl-5">
+                    {/* Attribute pills */}
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        title="Primary Key"
+                        onClick={() =>
+                          updateColumn(selectedTable.id, col.id, {
+                            isPrimaryKey: !col.isPrimaryKey,
+                          })
+                        }
+                        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold border transition-colors ${
+                          col.isPrimaryKey
+                            ? "border-amber-500 bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                            : "border-border text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        <KeyRound className="size-2.5" />
+                        PK
+                      </button>
+
+                      <button
+                        type="button"
+                        title="NOT NULL (Obligatorio)"
+                        disabled={col.isPrimaryKey}
+                        onClick={() =>
+                          updateColumn(selectedTable.id, col.id, {
+                            isNullable: !col.isNullable,
+                          })
+                        }
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold border transition-colors ${
+                          !col.isNullable
+                            ? "border-blue-500 bg-blue-500/15 text-blue-700 dark:text-blue-300"
+                            : "border-border text-muted-foreground hover:text-foreground"
+                        } disabled:opacity-50`}
+                      >
+                        NN
+                      </button>
+
+                      <button
+                        type="button"
+                        title="UNIQUE (Valor único)"
+                        onClick={() =>
+                          updateColumn(selectedTable.id, col.id, {
+                            isUnique: !col.isUnique,
+                          })
+                        }
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold border transition-colors ${
+                          col.isUnique
+                            ? "border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-300"
+                            : "border-border text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        UQ
+                      </button>
+                    </div>
+
+                    {/* Up / Down buttons preserved alongside Delete */}
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        title="Subir una posición"
+                        onClick={() =>
+                          moveColumn(selectedTable.id, col.id, "up")
+                        }
+                        className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
+                      >
+                        <ArrowUp className="size-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === selectedTable.columns.length - 1}
+                        title="Bajar una posición"
+                        onClick={() =>
+                          moveColumn(selectedTable.id, col.id, "down")
+                        }
+                        className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
+                      >
+                        <ArrowDown className="size-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Eliminar columna"
+                        onClick={() => deleteColumn(selectedTable.id, col.id)}
+                        className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                      >
+                        <Trash2 className="size-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Default Value */}
+                  <div className="pl-5">
+                    <Input
+                      value={col.defaultValue ?? ""}
+                      placeholder="Valor DEFAULT (ej. now(), 0, 'activo')"
+                      onChange={(e) =>
+                        updateColumn(selectedTable.id, col.id, {
+                          defaultValue: e.target.value,
+                        })
                       }
-                      className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
-                    >
-                      <ArrowDown className="size-3" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Eliminar columna"
-                      onClick={() => deleteColumn(selectedTable.id, col.id)}
-                      className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
-                    >
-                      <Trash2 className="size-3" />
-                    </button>
+                      className="h-6 font-mono text-[11px] px-2 bg-background/60"
+                    />
                   </div>
                 </div>
-
-                {/* Default Value */}
-                <Input
-                  value={col.defaultValue ?? ""}
-                  placeholder="Valor DEFAULT (ej. now(), 0, 'activo')"
-                  onChange={(e) =>
-                    updateColumn(selectedTable.id, col.id, {
-                      defaultValue: e.target.value,
-                    })
-                  }
-                  className="h-6 font-mono text-[11px] px-2 bg-background/60"
-                />
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -490,7 +663,8 @@ export function InspectorPanel() {
                 const nextTableId = val ?? "";
                 setFkParentTableId(nextTableId);
                 const tbl = tables.find((t) => t.id === nextTableId);
-                const pk = tbl?.columns.find((c) => c.isPrimaryKey) ?? tbl?.columns[0];
+                const pk =
+                  tbl?.columns.find((c) => c.isPrimaryKey) ?? tbl?.columns[0];
                 setFkParentColId(pk?.id ?? "");
               }}
             >
@@ -590,9 +764,7 @@ export function InspectorPanel() {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Database className="size-4 text-primary" />
-          <h3 className="text-sm font-semibold">
-            Entidades ({tables.length})
-          </h3>
+          <h3 className="text-sm font-semibold">Entidades ({tables.length})</h3>
         </div>
         <Button size="sm" className="h-7 text-xs" onClick={() => addTable()}>
           <Plus className="mr-1 size-3.5" />
@@ -607,26 +779,29 @@ export function InspectorPanel() {
         </div>
       ) : (
         <div className="space-y-1.5">
-          {tables.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => selectTable(t.id, true)}
-              className="flex w-full items-center justify-between rounded-xl border bg-card px-3 py-2 text-left text-xs hover:border-primary/50 hover:bg-muted/40 transition-colors"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className="size-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: TABLE_COLOR_MAP[t.color].dot }}
-                />
-                <Table2 className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate font-semibold">{t.name}</span>
-              </div>
-              <Badge variant="secondary" className="text-[10px]">
-                {t.columns.length} cols
-              </Badge>
-            </button>
-          ))}
+          {tables.map((t) => {
+            const c = resolveTableColor(t.color);
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => selectTable(t.id, true)}
+                className="flex w-full items-center justify-between rounded-xl border bg-card px-3 py-2 text-left text-xs hover:border-primary/50 hover:bg-muted/40 transition-colors"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="size-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: c.hex }}
+                  />
+                  <Table2 className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate font-semibold">{t.name}</span>
+                </div>
+                <Badge variant="secondary" className="text-[10px]">
+                  {t.columns.length} cols
+                </Badge>
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -639,9 +814,13 @@ export function InspectorPanel() {
             </h4>
             {relations.map((r) => {
               const pTbl = tables.find((t) => t.id === r.sourceTableId);
-              const pCol = pTbl?.columns.find((c) => c.id === r.sourceColumnId);
+              const pCol = pTbl?.columns.find(
+                (c) => c.id === r.sourceColumnId
+              );
               const cTbl = tables.find((t) => t.id === r.targetTableId);
-              const cCol = cTbl?.columns.find((c) => c.id === r.targetColumnId);
+              const cCol = cTbl?.columns.find(
+                (c) => c.id === r.targetColumnId
+              );
               return (
                 <button
                   key={r.id}

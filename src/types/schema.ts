@@ -3,16 +3,11 @@ import { z } from "zod";
 export const SqlDialectSchema = z.enum(["postgresql", "mysql", "sqlite"]);
 export type SqlDialect = z.infer<typeof SqlDialectSchema>;
 
-export const TableColorSchema = z.enum([
-  "slate",
-  "blue",
-  "emerald",
-  "violet",
-  "amber",
-  "rose",
-  "cyan",
-  "orange",
-]);
+/**
+ * Supports preset keys ("blue", "emerald", "indigo", etc.) as well as
+ * any custom hex color ("#ff5733").
+ */
+export const TableColorSchema = z.string().min(1).default("blue");
 export type TableColor = z.infer<typeof TableColorSchema>;
 
 /**
@@ -140,64 +135,87 @@ export const COMMON_COLUMN_TYPES: Record<SqlDialect, string[]> = {
   sqlite: ["INTEGER", "TEXT", "REAL", "NUMERIC", "BLOB"],
 };
 
-export const TABLE_COLOR_MAP: Record<
-  TableColor,
-  { headerBg: string; border: string; badge: string; dot: string; label: string }
-> = {
-  slate: {
-    headerBg: "bg-slate-700 text-white dark:bg-slate-800",
-    border: "border-slate-500/40",
-    badge: "bg-slate-500/15 text-slate-700 dark:text-slate-300",
-    dot: "#64748b",
-    label: "Gris",
-  },
-  blue: {
-    headerBg: "bg-blue-600 text-white dark:bg-blue-700",
-    border: "border-blue-500/40",
-    badge: "bg-blue-500/15 text-blue-700 dark:text-blue-300",
-    dot: "#2563eb",
+export interface PresetColorDef {
+  key: string;
+  hex: string;
+  label: string;
+}
+
+export const PRESET_TABLE_COLORS: PresetColorDef[] = [
+  { key: "slate", hex: "#475569", label: "Gris Pizarra" },
+  { key: "zinc", hex: "#3f3f46", label: "Grafito" },
+  { key: "red", hex: "#dc2626", label: "Rojo" },
+  { key: "rose", hex: "#e11d48", label: "Rosa Intenso" },
+  { key: "pink", hex: "#db2777", label: "Rosa" },
+  { key: "fuchsia", hex: "#c026d3", label: "Fucsia" },
+  { key: "purple", hex: "#9333ea", label: "Púrpura" },
+  { key: "violet", hex: "#7c3aed", label: "Violeta" },
+  { key: "indigo", hex: "#4f46e5", label: "Índigo" },
+  { key: "blue", hex: "#2563eb", label: "Azul" },
+  { key: "sky", hex: "#0284c7", label: "Celeste" },
+  { key: "cyan", hex: "#0891b2", label: "Cian" },
+  { key: "teal", hex: "#0d9488", label: "Turquesa" },
+  { key: "emerald", hex: "#059669", label: "Esmeralda" },
+  { key: "green", hex: "#16a34a", label: "Verde" },
+  { key: "lime", hex: "#65a30d", label: "Lima" },
+  { key: "amber", hex: "#d97706", label: "Ámbar" },
+  { key: "orange", hex: "#ea580c", label: "Naranja" },
+];
+
+export const TABLE_COLOR_MAP: Record<string, { hex: string; dot: string; label: string }> =
+  Object.fromEntries(
+    PRESET_TABLE_COLORS.map((c) => [
+      c.key,
+      { hex: c.hex, dot: c.hex, label: c.label },
+    ])
+  );
+
+function isLightHex(hex: string): boolean {
+  const clean = hex.replace("#", "");
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.65;
+}
+
+export function resolveTableColor(color: string | undefined): {
+  hex: string;
+  textColor: string;
+  isLightBg: boolean;
+  label: string;
+  isCustom: boolean;
+} {
+  if (color && TABLE_COLOR_MAP[color]) {
+    const preset = TABLE_COLOR_MAP[color];
+    const light = isLightHex(preset.hex);
+    return {
+      hex: preset.hex,
+      textColor: light ? "#0f172a" : "#ffffff",
+      isLightBg: light,
+      label: preset.label,
+      isCustom: false,
+    };
+  }
+
+  if (color && /^#[0-9a-fA-F]{6}$/.test(color.trim())) {
+    const hex = color.trim();
+    const light = isLightHex(hex);
+    return {
+      hex,
+      textColor: light ? "#0f172a" : "#ffffff",
+      isLightBg: light,
+      label: `Personalizado (${hex.toUpperCase()})`,
+      isCustom: true,
+    };
+  }
+
+  return {
+    hex: "#2563eb",
+    textColor: "#ffffff",
+    isLightBg: false,
     label: "Azul",
-  },
-  emerald: {
-    headerBg: "bg-emerald-600 text-white dark:bg-emerald-700",
-    border: "border-emerald-500/40",
-    badge: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-    dot: "#059669",
-    label: "Verde",
-  },
-  violet: {
-    headerBg: "bg-violet-600 text-white dark:bg-violet-700",
-    border: "border-violet-500/40",
-    badge: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
-    dot: "#7c3aed",
-    label: "Violeta",
-  },
-  amber: {
-    headerBg: "bg-amber-600 text-white dark:bg-amber-700",
-    border: "border-amber-500/40",
-    badge: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-    dot: "#d97706",
-    label: "Ámbar",
-  },
-  rose: {
-    headerBg: "bg-rose-600 text-white dark:bg-rose-700",
-    border: "border-rose-500/40",
-    badge: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
-    dot: "#e11d48",
-    label: "Rosa",
-  },
-  cyan: {
-    headerBg: "bg-cyan-600 text-white dark:bg-cyan-700",
-    border: "border-cyan-500/40",
-    badge: "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300",
-    dot: "#0891b2",
-    label: "Cian",
-  },
-  orange: {
-    headerBg: "bg-orange-600 text-white dark:bg-orange-700",
-    border: "border-orange-500/40",
-    badge: "bg-orange-500/15 text-orange-700 dark:text-orange-300",
-    dot: "#ea580c",
-    label: "Naranja",
-  },
-};
+    isCustom: false,
+  };
+}

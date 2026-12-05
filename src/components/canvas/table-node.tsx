@@ -4,6 +4,7 @@ import { memo, useEffect } from "react";
 import {
   Handle,
   Position,
+  useConnection,
   useUpdateNodeInternals,
   type Node,
   type NodeProps,
@@ -20,7 +21,7 @@ import {
   Table2,
   Trash2,
 } from "lucide-react";
-import { Table, TABLE_COLOR_MAP } from "@/types/schema";
+import { resolveTableColor, Table } from "@/types/schema";
 import { useSchemaStore } from "@/store/use-schema-store";
 
 export interface TableNodeData extends Record<string, unknown> {
@@ -42,25 +43,12 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
   const cycleTableViewMode = useSchemaStore((s) => s.cycleTableViewMode);
 
   const updateNodeInternals = useUpdateNodeInternals();
+  const isConnecting = useConnection((c) => c.inProgress);
 
   const viewMode = table.viewMode ?? "all";
-  const colorStyle = TABLE_COLOR_MAP[table.color] ?? TABLE_COLOR_MAP.blue;
+  const colorInfo = resolveTableColor(table.color);
   const fkSet = new Set(fkColumnIds);
   const pkRefSet = new Set(pkRefColumnIds);
-
-  // Recalculate React Flow handle coordinates whenever accordion state or columns change
-  useEffect(() => {
-    updateNodeInternals(table.id);
-    const raf = requestAnimationFrame(() => updateNodeInternals(table.id));
-    return () => cancelAnimationFrame(raf);
-  }, [
-    table.id,
-    viewMode,
-    table.columns.length,
-    fkColumnIds.length,
-    pkRefColumnIds.length,
-    updateNodeInternals,
-  ]);
 
   const visibleColumns =
     viewMode === "header"
@@ -71,6 +59,13 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
         )
       : table.columns;
 
+  const visibleColsKey = visibleColumns.map((c) => c.id).join("|");
+
+  // Only recalculate React Flow handle bounds when visible column handles or accordion mode actually change
+  useEffect(() => {
+    updateNodeInternals(table.id);
+  }, [table.id, viewMode, visibleColsKey, updateNodeInternals]);
+
   const hiddenCount = table.columns.length - visibleColumns.length;
 
   const accordionTitle =
@@ -79,6 +74,10 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
       : viewMode === "keys"
       ? "Mostrando solo PK y FK · Clic para contraer a solo nombre"
       : "Solo nombre · Clic para mostrar todos los atributos";
+
+  const headerBtnHover = colorInfo.isLightBg
+    ? "hover:bg-black/10"
+    : "hover:bg-white/20";
 
   return (
     <div
@@ -92,24 +91,44 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
         isDimmed ? "opacity-25 saturate-50" : "opacity-100",
       ].join(" ")}
     >
-      {/* Header (also holds table-level handles when collapsed to "header" mode) */}
+      {/* Header (also holds bidirectional Left & Right handles when collapsed to "header" mode) */}
       <div
         onDoubleClick={(e) => {
           e.stopPropagation();
           selectTable(table.id, true);
         }}
+        style={{
+          backgroundColor: colorInfo.hex,
+          color: colorInfo.textColor,
+        }}
         className={`relative flex items-center justify-between gap-1.5 px-3 py-2.5 ${
           viewMode === "header" ? "rounded-[11px]" : "rounded-t-[11px]"
-        } ${colorStyle.headerBg}`}
+        }`}
       >
-        {/* Table-level Target Handle (active when viewMode === "header") */}
+        {/* Header Left Handles (Source + Target) */}
+        <Handle
+          type="source"
+          position={Position.Left}
+          id="src-L-__table__"
+          className={
+            viewMode === "header"
+              ? `!w-2.5 !h-2.5 !-left-[6px] !border-2 !border-background !bg-slate-300 hover:!bg-white hover:!scale-125 transition-transform ${
+                  isConnecting ? "!pointer-events-none" : "!pointer-events-auto"
+                }`
+              : "!w-1 !h-1 !-left-[2px] !opacity-0 !pointer-events-none"
+          }
+        />
         <Handle
           type="target"
           position={Position.Left}
-          id="tgt-__table__"
+          id="tgt-L-__table__"
           className={
             viewMode === "header"
-              ? "!w-2.5 !h-2.5 !-left-[6px] !border-2 !border-background !bg-slate-300 hover:!bg-white hover:!scale-125 transition-transform"
+              ? `!w-3.5 !h-3.5 !-left-[8px] !bg-transparent !border-0 ${
+                  isConnecting
+                    ? "!pointer-events-auto z-20"
+                    : "!pointer-events-none !opacity-0"
+                }`
               : "!w-1 !h-1 !-left-[2px] !opacity-0 !pointer-events-none"
           }
         />
@@ -125,8 +144,8 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
             }}
             className={`nodrag flex items-center justify-center rounded p-1 transition-colors cursor-pointer ${
               viewMode === "all"
-                ? "hover:bg-white/20"
-                : "bg-black/20 hover:bg-black/30 ring-1 ring-white/30"
+                ? headerBtnHover
+                : "bg-black/20 hover:bg-black/30 ring-1 ring-current/30"
             }`}
           >
             {viewMode === "all" ? (
@@ -155,7 +174,7 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
               e.stopPropagation();
               selectTable(table.id, true);
             }}
-            className="nodrag rounded p-1 hover:bg-white/20 transition-colors"
+            className={`nodrag rounded p-1 ${headerBtnHover} transition-colors`}
           >
             <Pencil className="size-3.5" />
           </button>
@@ -167,7 +186,7 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
               addColumn(table.id);
               selectTable(table.id, true);
             }}
-            className="nodrag rounded p-1 hover:bg-white/20 transition-colors"
+            className={`nodrag rounded p-1 ${headerBtnHover} transition-colors`}
           >
             <Plus className="size-3.5" />
           </button>
@@ -178,7 +197,7 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
               e.stopPropagation();
               duplicateTable(table.id);
             }}
-            className="nodrag rounded p-1 hover:bg-white/20 transition-colors"
+            className={`nodrag rounded p-1 ${headerBtnHover} transition-colors`}
           >
             <Copy className="size-3.5" />
           </button>
@@ -189,20 +208,36 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
               e.stopPropagation();
               deleteTable(table.id);
             }}
-            className="nodrag rounded p-1 hover:bg-red-500/80 transition-colors"
+            className="nodrag rounded p-1 hover:bg-red-500/80 hover:text-white transition-colors"
           >
             <Trash2 className="size-3.5" />
           </button>
         </div>
 
-        {/* Table-level Source Handle (active when viewMode === "header") */}
+        {/* Header Right Handles (Source + Target) */}
         <Handle
           type="source"
           position={Position.Right}
-          id="src-__table__"
+          id="src-R-__table__"
           className={
             viewMode === "header"
-              ? "!w-2.5 !h-2.5 !-right-[6px] !border-2 !border-background !bg-slate-300 hover:!bg-white hover:!scale-125 transition-transform"
+              ? `!w-2.5 !h-2.5 !-right-[6px] !border-2 !border-background !bg-slate-300 hover:!bg-white hover:!scale-125 transition-transform ${
+                  isConnecting ? "!pointer-events-none" : "!pointer-events-auto"
+                }`
+              : "!w-1 !h-1 !-right-[2px] !opacity-0 !pointer-events-none"
+          }
+        />
+        <Handle
+          type="target"
+          position={Position.Right}
+          id="tgt-R-__table__"
+          className={
+            viewMode === "header"
+              ? `!w-3.5 !h-3.5 !-right-[8px] !bg-transparent !border-0 ${
+                  isConnecting
+                    ? "!pointer-events-auto z-20"
+                    : "!pointer-events-none !opacity-0"
+                }`
               : "!w-1 !h-1 !-right-[2px] !opacity-0 !pointer-events-none"
           }
         />
@@ -213,9 +248,7 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
         <div className="divide-y divide-border/50 py-1">
           {visibleColumns.length === 0 ? (
             <div className="px-3 py-2.5 text-center text-xs text-muted-foreground italic">
-              {viewMode === "keys"
-                ? "Sin llaves PK / FK"
-                : "Sin columnas"}
+              {viewMode === "keys" ? "Sin llaves PK / FK" : "Sin columnas"}
             </div>
           ) : (
             visibleColumns.map((col) => {
@@ -229,12 +262,26 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
                   }}
                   className="relative flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-muted/60 transition-colors"
                 >
-                  {/* Target handle (left - receives FK arrow) */}
+                  {/* Left Side Bidirectional Handles (Source + Target) */}
+                  <Handle
+                    type="source"
+                    position={Position.Left}
+                    id={`src-L-${col.id}`}
+                    className={`!w-2.5 !h-2.5 !-left-[6px] !border-2 !border-background !bg-slate-400 hover:!bg-primary hover:!scale-125 transition-transform ${
+                      isConnecting
+                        ? "!pointer-events-none"
+                        : "!pointer-events-auto"
+                    }`}
+                  />
                   <Handle
                     type="target"
                     position={Position.Left}
-                    id={`tgt-${col.id}`}
-                    className="!w-2.5 !h-2.5 !-left-[6px] !border-2 !border-background !bg-slate-400 hover:!bg-primary hover:!scale-125 transition-transform"
+                    id={`tgt-L-${col.id}`}
+                    className={`!w-3.5 !h-3.5 !-left-[8px] !bg-transparent !border-0 ${
+                      isConnecting
+                        ? "!pointer-events-auto z-20"
+                        : "!pointer-events-none !opacity-0"
+                    }`}
                   />
 
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -286,12 +333,26 @@ function TableNodeComponent({ data, selected }: NodeProps<TableFlowNode>) {
                     </span>
                   </div>
 
-                  {/* Source handle (right - drags relation out) */}
+                  {/* Right Side Bidirectional Handles (Source + Target) */}
                   <Handle
                     type="source"
                     position={Position.Right}
-                    id={`src-${col.id}`}
-                    className="!w-2.5 !h-2.5 !-right-[6px] !border-2 !border-background !bg-slate-400 hover:!bg-primary hover:!scale-125 transition-transform"
+                    id={`src-R-${col.id}`}
+                    className={`!w-2.5 !h-2.5 !-right-[6px] !border-2 !border-background !bg-slate-400 hover:!bg-primary hover:!scale-125 transition-transform ${
+                      isConnecting
+                        ? "!pointer-events-none"
+                        : "!pointer-events-auto"
+                    }`}
+                  />
+                  <Handle
+                    type="target"
+                    position={Position.Right}
+                    id={`tgt-R-${col.id}`}
+                    className={`!w-3.5 !h-3.5 !-right-[8px] !bg-transparent !border-0 ${
+                      isConnecting
+                        ? "!pointer-events-auto z-20"
+                        : "!pointer-events-none !opacity-0"
+                    }`}
                   />
                 </div>
               );

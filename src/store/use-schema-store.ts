@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import {
   Cardinality,
   Column,
@@ -29,7 +29,11 @@ const COLORS: TableColor[] = [
   "amber",
   "rose",
   "cyan",
+  "indigo",
+  "teal",
   "orange",
+  "pink",
+  "sky",
   "slate",
 ];
 
@@ -104,11 +108,17 @@ interface SchemaState {
     tableId: string,
     patch: Partial<Pick<Table, "name" | "color" | "comment" | "viewMode">>
   ) => void;
+  previewTableColor: (tableId: string, color: string) => void;
+  commitTableColor: (tableId: string, color: string, previousColor?: string) => void;
   cycleTableViewMode: (tableId: string) => void;
   setAllTablesViewMode: (viewMode: TableViewMode) => void;
   updateTablePosition: (tableId: string, position: Position) => void;
+  updateMultipleTablePositions: (
+    updates: Array<{ id: string; position: Position }>
+  ) => void;
   duplicateTable: (tableId: string) => void;
   deleteTable: (tableId: string) => void;
+  deleteTables: (tableIds: string[]) => void;
 
   // Column CRUD
   addColumn: (tableId: string) => void;
@@ -121,6 +131,11 @@ interface SchemaState {
     tableId: string,
     columnId: string,
     direction: "up" | "down"
+  ) => void;
+  reorderColumn: (
+    tableId: string,
+    fromIndex: number,
+    toIndex: number
   ) => void;
   deleteColumn: (tableId: string, columnId: string) => void;
 
@@ -164,6 +179,49 @@ function pushHistory(state: SchemaState): Partial<SchemaState> {
     future: [],
   };
 }
+
+/**
+ * Debounced localStorage adapter so synchronous JSON serialization never blocks
+ * 60fps canvas dragging or live color-picker scrubbing.
+ */
+const debouncedLocalStorage: StateStorage = (() => {
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let pendingEntry: { name: string; value: string } | null = null;
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", () => {
+      if (pendingEntry) {
+        localStorage.setItem(pendingEntry.name, pendingEntry.value);
+        pendingEntry = null;
+      }
+    });
+  }
+
+  return {
+    getItem: (name) => {
+      if (typeof window === "undefined") return null;
+      return localStorage.getItem(name);
+    },
+    setItem: (name, value) => {
+      if (typeof window === "undefined") return;
+      pendingEntry = { name, value };
+      if (timeoutId) clearTimeout(timeoutId);
+      timeoutId = setTimeout(() => {
+        if (pendingEntry) {
+          localStorage.setItem(pendingEntry.name, pendingEntry.value);
+          pendingEntry = null;
+        }
+        timeoutId = null;
+      }, 250);
+    },
+    removeItem: (name) => {
+      if (typeof window === "undefined") return;
+      if (timeoutId) clearTimeout(timeoutId);
+      pendingEntry = null;
+      localStorage.removeItem(name);
+    },
+  };
+})();
 
 function syncProjectList(
   projects: StoredProject[],
@@ -729,19 +787,62 @@ export const useSchemaStore = create<SchemaState>()(
           const nextTables = state.tables.map((t) =>
             t.id === tableId ? { ...t, ...patch } : t
           );
+          const affectsSql =
+            patch.name !== undefined || patch.comment !== undefined;
           return {
             ...pushHistory(state),
             tables: nextTables,
             projects: syncProjectList(state.projects, state.activeProjectId, {
               tables: nextTables,
             }),
-            sqlCode: generateSqlFromSchema(
-              nextTables,
-              state.relations,
-              state.dialect,
-              state.projectName
+            ...(affectsSql
+              ? {
+                  sqlCode: generateSqlFromSchema(
+                    nextTables,
+                    state.relations,
+                    state.dialect,
+                    state.projectName
+                  ),
+                  sqlDirty: false,
+                }
+              : {}),
+          };
+        }),
+
+      previewTableColor: (tableId, color) =>
+        set((state) => {
+          const current = state.tables.find((t) => t.id === tableId);
+          if (!current || current.color.toLowerCase() === color.toLowerCase()) {
+            return state;
+          }
+          return {
+            tables: state.tables.map((t) =>
+              t.id === tableId ? { ...t, color } : t
             ),
-            sqlDirty: false,
+          };
+        }),
+
+      commitTableColor: (tableId, color, previousColor) =>
+        set((state) => {
+          const historyTables = previousColor
+            ? state.tables.map((t) =>
+                t.id === tableId ? { ...t, color: previousColor } : t
+              )
+            : state.tables;
+          const snapshot: HistorySnapshot = {
+            tables: structuredClone(historyTables),
+            relations: structuredClone(state.relations),
+          };
+          const nextTables = state.tables.map((t) =>
+            t.id === tableId ? { ...t, color } : t
+          );
+          return {
+            past: [...state.past.slice(-29), snapshot],
+            future: [],
+            tables: nextTables,
+            projects: syncProjectList(state.projects, state.activeProjectId, {
+              tables: nextTables,
+            }),
           };
         }),
 
@@ -778,6 +879,22 @@ export const useSchemaStore = create<SchemaState>()(
           const nextTables = state.tables.map((t) =>
             t.id === tableId ? { ...t, position } : t
           );
+          return {
+            tables: nextTables,
+            projects: syncProjectList(state.projects, state.activeProjectId, {
+              tables: nextTables,
+            }),
+          };
+        }),
+
+      updateMultipleTablePositions: (updates) =>
+        set((state) => {
+          if (updates.length === 0) return state;
+          const posMap = new Map(updates.map((u) => [u.id, u.position]));
+          const nextTables = state.tables.map((t) => {
+            const newPos = posMap.get(t.id);
+            return newPos ? { ...t, position: newPos } : t;
+          });
           return {
             tables: nextTables,
             projects: syncProjectList(state.projects, state.activeProjectId, {
@@ -838,6 +955,36 @@ export const useSchemaStore = create<SchemaState>()(
             }),
             selectedTableId:
               state.selectedTableId === tableId ? null : state.selectedTableId,
+            sqlCode: generateSqlFromSchema(
+              nextTables,
+              nextRelations,
+              state.dialect,
+              state.projectName
+            ),
+            sqlDirty: false,
+          };
+        }),
+
+      deleteTables: (tableIds) =>
+        set((state) => {
+          if (tableIds.length === 0) return state;
+          const delSet = new Set(tableIds);
+          const nextTables = state.tables.filter((t) => !delSet.has(t.id));
+          const nextRelations = state.relations.filter(
+            (r) => !delSet.has(r.sourceTableId) && !delSet.has(r.targetTableId)
+          );
+          return {
+            ...pushHistory(state),
+            tables: nextTables,
+            relations: nextRelations,
+            projects: syncProjectList(state.projects, state.activeProjectId, {
+              tables: nextTables,
+              relations: nextRelations,
+            }),
+            selectedTableId:
+              state.selectedTableId && delSet.has(state.selectedTableId)
+                ? null
+                : state.selectedTableId,
             sqlCode: generateSqlFromSchema(
               nextTables,
               nextRelations,
@@ -924,6 +1071,40 @@ export const useSchemaStore = create<SchemaState>()(
             const cols = [...t.columns];
             const [moved] = cols.splice(idx, 1);
             cols.splice(targetIdx, 0, moved);
+            return { ...t, columns: cols };
+          });
+          return {
+            ...pushHistory(state),
+            tables: nextTables,
+            projects: syncProjectList(state.projects, state.activeProjectId, {
+              tables: nextTables,
+            }),
+            sqlCode: generateSqlFromSchema(
+              nextTables,
+              state.relations,
+              state.dialect,
+              state.projectName
+            ),
+            sqlDirty: false,
+          };
+        }),
+
+      reorderColumn: (tableId, fromIndex, toIndex) =>
+        set((state) => {
+          if (fromIndex === toIndex) return state;
+          const nextTables = state.tables.map((t) => {
+            if (t.id !== tableId) return t;
+            if (
+              fromIndex < 0 ||
+              fromIndex >= t.columns.length ||
+              toIndex < 0 ||
+              toIndex >= t.columns.length
+            ) {
+              return t;
+            }
+            const cols = [...t.columns];
+            const [moved] = cols.splice(fromIndex, 1);
+            cols.splice(toIndex, 0, moved);
             return { ...t, columns: cols };
           });
           return {
@@ -1340,6 +1521,7 @@ export const useSchemaStore = create<SchemaState>()(
     {
       name: "db-diagram-storage-v1",
       version: 2,
+      storage: createJSONStorage(() => debouncedLocalStorage),
       migrate: (persistedState: unknown, version: number) => {
         const prev = (persistedState ?? {}) as Partial<SchemaState>;
         if (version < 2) {
